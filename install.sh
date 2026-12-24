@@ -3,14 +3,14 @@ set -euo pipefail
 
 APP_NAME="yt-feed"
 REPO="jaredkoontz/yt_feed_deploy"
-VERSION="${1:-}"
+# optional release tag, e.g. v1.0.3
+VERSION="${1:-latest}"
 
-if [[ -z "$VERSION" ]]; then
-  echo "Usage: ./install.sh <version>"
-  exit 1
+if [[ "$VERSION" == "latest" ]]; then
+  BASE_URL="https://github.com/${REPO}/releases/latest/download"
+else
+  BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 fi
-
-BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 
 echo "Installing ${APP_NAME} ${VERSION}"
 

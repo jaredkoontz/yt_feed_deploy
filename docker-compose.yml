@@ -6,7 +6,9 @@ x-logging: &default-logging
 
 services:
   app:
+    # major.minor tags move to the newest patch release
     image: ghcr.io/jaredkoontz/yt_feed:1.0
+    pull_policy: always
     container_name: yt_feed_app
     restart: unless-stopped
     command: >
@@ -27,11 +29,17 @@ services:
           memory: 512M
     logging: *default-logging
   nginx:
-    image: ghcr.io/jaredkoontz/yt_feed_deploy:main
+    # also sets the major.minor that CI releases this repo as
+    image: ghcr.io/jaredkoontz/yt_feed_deploy:1.0
+    pull_policy: always
     container_name: yt_feed_edge
     restart: unless-stopped
     ports:
       - "80:80"
     depends_on:
-      - app
+      app:
+        condition: service_started
+        # nginx resolves the app's address once at startup, so restart it when
+        # an update recreates the app container
+        restart: true
     logging: *default-logging
