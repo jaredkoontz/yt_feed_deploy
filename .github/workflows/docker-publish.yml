@@ -8,8 +8,6 @@ name: Docker
 on:
   push:
     branches: [ "main" ]
-    # Publish semver tags as releases.
-    tags: [ 'v*.*.*' ]
   pull_request:
     branches: [ "main" ]
 
@@ -19,6 +17,10 @@ env:
   # github.repository as <account>/<repo>
   IMAGE_NAME: ${{ github.repository }}
 
+# Two merges in quick succession must not both claim the same patch version.
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -29,10 +31,42 @@ jobs:
       # This is used to complete the identity challenge
       # with sigstore/fulcio when running outside of PRs.
       id-token: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # the next version is worked out from the existing tags
+          fetch-depth: 0
+
+      # major.minor comes from the edge image tag in docker-compose.yml, so the released
+      # compose file always points at the series it was released in. The patch is one above
+      # the highest existing tag in that series, or .0 for a new series.
+      - name: Work out version
+        id: version
+        run: |
+          series=$(sed -nE 's|^ *image: ghcr\.io/jaredkoontz/yt_feed_deploy:([0-9]+\.[0-9]+) *$|\1|p' docker-compose.yml)
+          if [[ ! "$series" =~ ^[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::the yt_feed_deploy image in docker-compose.yml must be tagged <major>.<minor>"
+            exit 1
+          fi
+          pattern="^v${series//./\\.}\.[0-9]+$"
+          # a re-run of an already released commit keeps its version
+          tag=$(git tag --points-at HEAD | grep -E "$pattern" | sort -V | tail -n1 || true)
+          if [[ -n "$tag" ]]; then
+            version="${tag#v}"
+          else
+            last=$(git tag | grep -E "$pattern" | sort -V | tail -n1 || true)
+            if [[ -n "$last" ]]; then
+              version="${series}.$(( ${last##*.} + 1 ))"
+            else
+              version="${series}.0"
+            fi
+          fi
+          echo "version is $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       # Install the cosign tool except on PR
       # https://github.com/sigstore/cosign-installer
@@ -65,6 +99,12 @@ jobs:
         uses: docker/metadata-action@96383f45573cb7f253c731d3b3ab81c87ef81934 # v5.0.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          # semver tags also move "latest"
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}},value=v${{ steps.version.outputs.version }},enable=${{ github.ref == 'refs/heads/main' }}
+            type=semver,pattern={{major}}.{{minor}},value=v${{ steps.version.outputs.version }},enable=${{ github.ref == 'refs/heads/main' }}
 
       # Build and push Docker image with Buildx (don't push on PR)
       # https://github.com/docker/build-push-action
@@ -93,3 +133,28 @@ jobs:
         # This step uses the identity token to provision an ephemeral certificate
         # against the sigstore community Fulcio instance.
         run: echo "${TAGS}" | xargs -I {} cosign sign --yes {}@${DIGEST}
+
+  # Runs last so a version is only tagged once its image is published. It lives in this
+  # workflow because tags created with GITHUB_TOKEN can't trigger another one.
+  release:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create tag and GitHub release with deployment assets
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Release v${{ needs.build.outputs.version }}
+          tag_name: v${{ needs.build.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          files: |
+            install.sh
+            docker-compose.yml
+            .env.example
